@@ -61,32 +61,81 @@ public enum MeshCleanup {
         return labels
     }
 
-    /// Ne conserve que les composantes suffisamment grandes (suppression des débris,
-    /// du quai, des ombres reconstruites…).
-    public static func keepingLargestComponents(of mesh: TriangleMesh, minimumTriangles: Int = 50) -> TriangleMesh {
+    /// Supprime des éléments entiers : chaque triangle touché désigne sa composante
+    /// connexe, et toute la composante disparaît. Un clic sur le quai ou sur un
+    /// échafaudage retire l'objet, jamais quelques triangles isolés.
+    public static func removingComponents(
+        of mesh: TriangleMesh,
+        touchingTriangleIndices indices: Set<Int>
+    ) -> (mesh: TriangleMesh, removedTriangles: Int) {
+        guard !indices.isEmpty else { return (mesh, 0) }
         let labels = componentLabels(of: mesh)
-        guard !labels.isEmpty else { return mesh }
+        guard !labels.isEmpty else { return (mesh, 0) }
 
-        var sizes: [Int: Int] = [:]
-        for label in labels { sizes[label, default: 0] += 1 }
+        var doomed = Set<Int>()
+        for index in indices where index >= 0 && index < labels.count {
+            doomed.insert(labels[index])
+        }
+        guard !doomed.isEmpty else { return (mesh, 0) }
 
         var keptTriangles: [SIMD3<UInt32>] = []
         var usedIndices = Set<UInt32>()
-        for (triangle, label) in zip(mesh.triangles, labels) where (sizes[label] ?? 0) >= minimumTriangles {
+        for (triangle, label) in zip(mesh.triangles, labels) where !doomed.contains(label) {
             keptTriangles.append(triangle)
             usedIndices.formUnion([triangle.x, triangle.y, triangle.z])
         }
-        guard !keptTriangles.isEmpty else { return TriangleMesh() }
+
+        let removed = mesh.triangles.count - keptTriangles.count
+        guard !keptTriangles.isEmpty else {
+            return (TriangleMesh(), removed)
+        }
 
         var remap: [UInt32: UInt32] = [:]
         var newPositions: [SIMD3<Float>] = []
+        var newUVs: [SIMD2<Float>] = []
+        let sourceUVs = mesh.uvs
         for oldIndex in usedIndices.sorted() {
             remap[oldIndex] = UInt32(newPositions.count)
             newPositions.append(mesh.positions[Int(oldIndex)])
+            if let sourceUVs, Int(oldIndex) < sourceUVs.count {
+                newUVs.append(sourceUVs[Int(oldIndex)])
+            }
         }
         let newTriangles = keptTriangles.map {
             SIMD3(remap[$0.x]!, remap[$0.y]!, remap[$0.z]!)
         }
-        return TriangleMesh(positions: newPositions, triangles: newTriangles)
+        let uvs = (sourceUVs != nil && newUVs.count == newPositions.count) ? newUVs : nil
+        return (TriangleMesh(positions: newPositions, triangles: newTriangles, uvs: uvs), removed)
+    }
+
+    /// Supprime uniquement les triangles désignés (nettoyage fin), puis compacte
+    /// les sommets devenus inutiles. Les UV suivent les sommets conservés.
+    public static func removingTriangles(
+        of mesh: TriangleMesh,
+        indices: Set<Int>
+    ) -> (mesh: TriangleMesh, removedTriangles: Int) {
+        guard !indices.isEmpty else { return (mesh, 0) }
+        let kept = mesh.triangles.enumerated().filter { !indices.contains($0.offset) }.map { $0.element }
+        let removed = mesh.triangles.count - kept.count
+        guard removed > 0 else { return (mesh, 0) }
+        guard !kept.isEmpty else { return (TriangleMesh(), removed) }
+        var used = Set<UInt32>()
+        for triangle in kept { used.formUnion([triangle.x, triangle.y, triangle.z]) }
+        var remap: [UInt32: UInt32] = [:]
+        var positions: [SIMD3<Float>] = []
+        var uvs: [SIMD2<Float>] = []
+        for old in used.sorted() where Int(old) < mesh.positions.count {
+            remap[old] = UInt32(positions.count)
+            positions.append(mesh.positions[Int(old)])
+            if let source = mesh.uvs, Int(old) < source.count { uvs.append(source[Int(old)]) }
+        }
+        let triangles = kept.map { SIMD3(remap[$0.x]!, remap[$0.y]!, remap[$0.z]!) }
+        let newUVs = (mesh.uvs != nil && uvs.count == positions.count) ? uvs : nil
+        return (TriangleMesh(positions: positions, triangles: triangles, uvs: newUVs), removed)
+    }
+
+    /// Nombre de composantes connexes du maillage.
+    public static func componentCount(of mesh: TriangleMesh) -> Int {
+        Set(componentLabels(of: mesh)).count
     }
 }

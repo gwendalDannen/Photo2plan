@@ -2,25 +2,6 @@ import SwiftUI
 import RealityKit
 import HullGeometry
 
-/// Aperçu 3D du modèle USDZ dans une RealityView.
-struct MeshPreviewView: View {
-    let modelURL: URL?
-
-    var body: some View {
-        RealityView { content in
-            guard let modelURL, let entity = try? await ModelEntity(contentsOf: modelURL) else { return }
-            let bounds = entity.visualBounds(relativeTo: nil)
-            let maxDimension = max(bounds.extents.x, bounds.extents.y, bounds.extents.z)
-            if maxDimension > 0 {
-                let scale = Float(2.0 / maxDimension)
-                entity.scale = SIMD3(repeating: scale)
-                entity.position = -bounds.center * scale
-            }
-            content.add(entity)
-        } update: { _ in }
-    }
-}
-
 /// Dessin 2D des courbes navales, auto-ajusté à la vue, avec courbes de
 /// référence en surimpression (comparaison avant/après lissage).
 struct PlanCanvasView: View {
@@ -52,32 +33,26 @@ struct PlanCanvasView: View {
                 )
             }
 
-            for section in overlaySections {
-                var points = section.points
-                if section.isClosed, let first = section.points.first {
-                    points.append(first)
+            // Deux couches de tracé identiques : référence grise puis courbes
+            // colorées par famille.
+            let layers: [(sections: [HullSection], color: (HullSection) -> Color, width: CGFloat)] = [
+                (overlaySections, { _ in overlayColor }, 1),
+                (sections, { Self.color(for: $0.kind) }, 1.5)
+            ]
+            for layer in layers {
+                for section in layer.sections {
+                    var points = section.points
+                    if section.isClosed, let first = section.points.first {
+                        points.append(first)
+                    }
+                    guard let first = points.first else { continue }
+                    var path = Path()
+                    path.move(to: transform(first))
+                    for point in points.dropFirst() {
+                        path.addLine(to: transform(point))
+                    }
+                    context.stroke(path, with: .color(layer.color(section)), lineWidth: layer.width)
                 }
-                guard let first = points.first else { continue }
-                var path = Path()
-                path.move(to: transform(first))
-                for point in points.dropFirst() {
-                    path.addLine(to: transform(point))
-                }
-                context.stroke(path, with: .color(overlayColor), lineWidth: 1)
-            }
-
-            for section in sections {
-                var points = section.points
-                if section.isClosed, let first = section.points.first {
-                    points.append(first)
-                }
-                guard let first = points.first else { continue }
-                var path = Path()
-                path.move(to: transform(first))
-                for point in points.dropFirst() {
-                    path.addLine(to: transform(point))
-                }
-                context.stroke(path, with: .color(Self.color(for: section.kind)), lineWidth: 1.5)
             }
         }
     }
@@ -87,6 +62,7 @@ struct PlanCanvasView: View {
         case .station: return .blue
         case .waterline: return .teal
         case .buttock: return .orange
+        case .diagonal: return .purple
         }
     }
 }

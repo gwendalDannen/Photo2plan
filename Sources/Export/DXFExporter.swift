@@ -4,6 +4,12 @@ import HullGeometry
 /// Export des courbes au format DXF ASCII (entités LWPOLYLINE, une couche par famille).
 public enum DXFExporter {
     public static func write(sections: [HullSection], to url: URL) throws {
+        try write(sections: sections, scale: .identity, to: url)
+    }
+
+    /// `scale` convertit les unités du maillage en mètres : le DXF produit est
+    /// directement à l'échelle réelle du bateau.
+    public static func write(sections: [HullSection], scale: HullScale, to url: URL) throws {
         var lines: [String] = []
         lines.append("0"); lines.append("SECTION")
         lines.append("2"); lines.append("HEADER")
@@ -21,9 +27,9 @@ public enum DXFExporter {
             lines.append("70"); lines.append(section.isClosed ? "1" : "0")
             for point in section.points {
                 lines.append("10")
-                lines.append(String(format: "%.4f", point.x))
+                lines.append(String(format: "%.4f", scale.scaled(point.x)))
                 lines.append("20")
-                lines.append(String(format: "%.4f", point.y))
+                lines.append(String(format: "%.4f", scale.scaled(point.y)))
             }
         }
 
@@ -37,6 +43,7 @@ public enum DXFExporter {
         case .station: return "SECTIONS"
         case .waterline: return "WATERLINES"
         case .buttock: return "BUTTOCKS"
+        case .diagonal: return "DIAGONALES"
         }
     }
 }

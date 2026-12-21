@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct PhototoplanApplication: App {
+struct Photo2planApplication: App {
     var body: some Scene {
         WindowGroup {
             ContentView()

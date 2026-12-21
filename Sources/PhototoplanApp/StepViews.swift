@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 import HullGeometry
 import Capture
 import Photogrammetry
+import BoatLibrary
+import BoatLibraryUI
 
 struct CaptureStepView: View {
     @Bindable var model: AppModel
@@ -49,8 +51,7 @@ struct CaptureStepView: View {
                     Toggle("Cadence automatique", isOn: $model.automaticFrameRate)
                     if model.automaticFrameRate {
                         Text("Extraction automatique des images les plus nettes et variées.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .captionSecondary()
                     } else {
                         HStack {
                             Text("Images par seconde :")
@@ -60,8 +61,7 @@ struct CaptureStepView: View {
                                 .frame(width: 70, alignment: .trailing)
                         }
                         Text("Une image toutes les \(String(format: "%g", 1 / model.framesPerSecond)) s le long de la vidéo.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .captionSecondary()
                     }
                     Stepper(
                         "Maximum : \(model.maxFrameCount) images",
@@ -238,6 +238,19 @@ struct PhotogrammetryStepView: View {
                         .controlSize(.large)
                         .disabled(model.inputFolderURL == nil || model.isProcessing)
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        Text("Images utilisées")
+                        Slider(value: $model.photogrammetryImageLimit, in: 40...400, step: 10)
+                            .frame(maxWidth: 240)
+                        Text("\(Int(model.photogrammetryImageLimit))")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(imageLimitCaption)
+                        .captionSecondary()
+                }
             }
             .cardBackground()
 
@@ -246,9 +259,8 @@ struct PhotogrammetryStepView: View {
                 Text("Reconstruction en cours…").foregroundStyle(.secondary)
             }
 
-            if let modelURL = model.modelURL {
-                MeshPreviewView(modelURL: modelURL)
-                    .frame(maxHeight: .infinity)
+            if model.mesh != nil {
+                MeshInspectorView(model: model, height: 560)
             }
 
             StatusFooterView(model: model)
@@ -258,9 +270,29 @@ struct PhotogrammetryStepView: View {
         .fileImporter(isPresented: $showFolderPicker, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
                 model.inputFolderURL = url
+                model.refreshInputImageCount()
             }
         }
+        .onAppear { model.refreshInputImageCount() }
         .onDisappear { runTask?.cancel() }
+    }
+
+    private var imageLimitCaption: String {
+        let available = model.inputImageCount
+        guard available > 0 else {
+            return "Choisissez un dossier d'images pour connaître le nombre disponible. "
+                + "Object Capture échoue par manque de mémoire bien avant d'utiliser "
+                + "plusieurs centaines d'images."
+        }
+        let used = min(available, Int(model.photogrammetryImageLimit))
+        let selection = used == available
+            ? "Les \(available) images du dossier seront utilisées."
+            : "\(used) images sur \(available) seront utilisées, réparties uniformément dans le dossier."
+        let ramGo = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let advice = ramGo < 12
+            ? " Avec \(Int(ramGo)) Go de RAM, restez autour de 120–150 images, ou passez en Brouillon / Réduite."
+            : ""
+        return selection + advice
     }
 
     private func start() {
@@ -274,7 +306,8 @@ struct PhotogrammetryStepView: View {
             let outputDirectory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("PhototoplanOutput", isDirectory: true)
             let configuration = ObjectCaptureConfiguration(
-                quality: model.captureQuality.objectCaptureQuality
+                quality: model.captureQuality.objectCaptureQuality,
+                maximumImageCount: Int(model.photogrammetryImageLimit)
             )
             let stream = await service.run(
                 input: input,
@@ -303,18 +336,22 @@ struct MeshStepView: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            StepHeader(step: .mesh, model: model)
-            VStack(alignment: .leading, spacing: 12) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                StepHeader(step: .mesh, model: model)
+
                 if let mesh = model.mesh {
-                    Text("Triangles : \(mesh.triangleCount) · Sommets : \(mesh.vertexCount)")
-                        .font(.callout)
-                        .monospacedDigit()
                     Text(
-                        "Le nettoyage supprime les composantes parasites, débruite la surface "
-                            + "et bouche les trous manquants."
+                        "Triangles : \(mesh.triangleCount) · Sommets : \(mesh.vertexCount) · "
+                            + "Longueur : \(String(format: "%.2f", model.displayedLength)) \(model.lengthUnitLabel)"
                     )
-                    .foregroundStyle(.secondary)
+                    .font(.callout)
+                    .monospacedDigit()
+
+                    MeshInspectorView(model: model, height: 640)
+
+                    calibrationCard
+                    repairCard
                 } else if let modelURL = model.modelURL {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Le maillage n'a pas pu être chargé depuis le modèle reconstruit.")
@@ -323,59 +360,212 @@ struct MeshStepView: View {
                             model.loadMesh(from: modelURL)
                         }
                     }
+                    .cardBackground()
                 } else {
                     Text("Lancez d'abord la photogrammétrie (étape 2).")
                         .foregroundStyle(.secondary)
+                        .cardBackground()
                 }
-                HStack {
-                    Button("Nettoyer") { model.cleanMesh() }
-                        .disabled(model.mesh == nil || model.isProcessing)
-                    Button("Extraire les courbes navales") { model.extractLines() }
-                        .disabled(model.mesh == nil || model.isProcessing)
+
+                StatusFooterView(model: model)
+            }
+            .padding(24)
+        }
+        .tint(.orange)
+    }
+
+    private var calibrationCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Échelle réelle").font(.headline)
+            Text(
+                "Object Capture ne connaît pas les dimensions du bateau. Deux façons de calibrer : "
+                    + "la longueur totale, ou une mesure de deux points choisie dans la vue 3D "
+                    + "avec l'outil Mesurer."
+            )
+            .captionSecondary()
+
+            if let measured = model.measuredModelDistance {
+                HStack(spacing: 12) {
+                    Label(
+                        String(format: "Mesure : %.4f unités", measured),
+                        systemImage: "ruler"
+                    )
+                    Text("Longueur réelle de cette mesure")
+                    TextField("mètres", value: $model.measuredRealLength, format: .number)
+                        .frame(width: 100)
+                        .textFieldStyle(.roundedBorder)
+                    Text("m").foregroundStyle(.secondary)
+                    Button("Effacer la mesure") { model.clearMeasurement() }
+                        .buttonStyle(.link)
                 }
-            }
-            .cardBackground()
-            if let lineSet = model.lineSet {
-                Label(
-                    "Sections : \(lineSet.stations.count) · Lignes d'eau : \(lineSet.waterlines.count) "
-                        + "· Longitudinales : \(lineSet.buttocks.count)",
-                    systemImage: "checkmark.circle"
-                )
-                .foregroundStyle(.green)
-            }
-            if let mesh = model.mesh {
-                TriangleMeshPreviewView(mesh: mesh)
-                    .frame(maxHeight: .infinity)
             } else {
+                HStack(spacing: 12) {
+                    Text("Longueur du bateau")
+                    TextField("mètres", value: $model.boatLengthMeters, format: .number)
+                        .frame(width: 100)
+                        .textFieldStyle(.roundedBorder)
+                    Text("m").foregroundStyle(.secondary)
+                    if model.scale.isCalibrated {
+                        Button("Retirer la calibration") { model.boatLengthMeters = 0 }
+                            .buttonStyle(.link)
+                    }
+                }
+            }
+
+            Text(calibrationSummary)
+                .font(.caption)
+                .foregroundStyle(model.scale.isCalibrated ? Color.green : Color.secondary)
+        }
+        .cardBackground()
+    }
+
+    private var calibrationSummary: String {
+        guard model.mesh != nil else { return "Chargez d'abord un maillage." }
+        let reference = model.calibrationReferenceLength
+        let referenceLabel = model.measuredModelDistance == nil ? "longueur totale" : "mesure"
+        if model.scale.isCalibrated {
+            return String(
+                format: "Référence (%@) : %.3f unités → 1 unité = %.5f m.",
+                referenceLabel,
+                reference,
+                model.scale.metersPerUnit
+            )
+        }
+        return String(
+            format: "Référence (%@) : %.3f unités. Sans calibration, les exports restent dans cette unité.",
+            referenceLabel,
+            reference
+        )
+    }
+
+    /// Diagnostics et réparations de la surface. Les opérations ne changent que
+    /// la géométrie : la texture suit les sommets (UV conservées).
+    private var repairCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text("Réparations").font(.headline)
+                if let diagnostics = model.meshDiagnostics {
+                    Label(
+                        diagnostics.isWatertight ? "Surface fermée" : "Surface ouverte",
+                        systemImage: diagnostics.isWatertight ? "checkmark.seal" : "exclamationmark.triangle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(diagnostics.isWatertight ? Color.green : Color.orange)
+                }
                 Spacer()
             }
-            StatusFooterView(model: model)
+            Text(
+                "Répare la surface sans toucher à la texture : soude les sommets "
+                    + "superposés, retire les triangles dégénérés, remet les faces dans le "
+                    + "bon sens et bouche les trous plus petits que la limite."
+            )
+            .captionSecondary()
+
+            if let diagnostics = model.meshDiagnostics {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)],
+                    alignment: .leading,
+                    spacing: 4
+                ) {
+                    diagnosticItem("Triangles", "\(diagnostics.triangleCount)")
+                    diagnosticItem("Sommets", "\(diagnostics.vertexCount)")
+                    diagnosticItem("Morceaux", "\(diagnostics.componentCount)")
+                    diagnosticItem("Bords libres", "\(diagnostics.boundaryEdges)")
+                    diagnosticItem("Arêtes non-manifold", "\(diagnostics.nonManifoldEdges)")
+                    diagnosticItem("Triangles dégénérés", "\(diagnostics.degenerateTriangles)")
+                    diagnosticItem("Sommets inutilisés", "\(diagnostics.unusedVertices)")
+                    diagnosticItem("Sommets doublés", "\(diagnostics.duplicateVertices)")
+                    diagnosticItem("Faces incohérentes", "\(diagnostics.inconsistentEdges)")
+                }
+            }
+
+            HStack(spacing: 16) {
+                Stepper(
+                    "Soudure : \(model.weldTolerancePermille) ‰ de la longueur",
+                    value: $model.weldTolerancePermille,
+                    in: 1...20
+                )
+                .frame(maxWidth: 300)
+                Stepper(
+                    "Trous ≤ \(model.repairHoleEdgeLimit) arêtes",
+                    value: $model.repairHoleEdgeLimit,
+                    in: 3...400,
+                    step: 10
+                )
+                .frame(maxWidth: 240)
+            }
+
+            HStack(spacing: 12) {
+                Button("Souder les sommets") { model.weldMeshVertices() }
+                    .disabled(model.isProcessing)
+                Button("Triangles dégénérés") { model.removeDegenerateMeshTriangles() }
+                    .disabled(model.isProcessing)
+                Button("Sommets inutilisés") { model.compactMeshVertices() }
+                    .disabled(model.isProcessing)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 12) {
+                Button("Orienter les faces") { model.orientMeshFaces() }
+                    .disabled(model.isProcessing)
+                Button("Boucher les trous") { model.fillHoles() }
+                    .disabled(model.isProcessing)
+                Button("Tout réparer") { model.repairMesh() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isProcessing)
+                Spacer(minLength: 0)
+                Text(String(format: "Tolérance : %.4f unités", Double(model.weldTolerance)))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
         }
-        .padding(24)
-        .tint(.orange)
+        .cardBackground()
+        .task(id: model.meshVersion) {
+            model.refreshMeshDiagnostics()
+        }
+    }
+
+    private func diagnosticItem(_ title: String, _ value: String) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .captionSecondary()
+            Text(value)
+                .font(.caption)
+                .monospacedDigit()
+        }
     }
 }
 
 struct PlansStepView: View {
-    let model: AppModel
+    @Bindable var model: AppModel
     @State private var selectedKind: HullSection.Kind = .station
+    @State private var visibleKinds: Set<HullSection.Kind> = Set(HullSection.Kind.allCases)
     @State private var zoom: CGFloat = 1
     @State private var panOffset: CGSize = .zero
     @GestureState private var pinchScale: CGFloat = 1
     @GestureState private var dragDelta: CGSize = .zero
 
     private var sections: [HullSection] {
-        guard let lineSet = model.lineSet else { return [] }
-        switch selectedKind {
-        case .station: return lineSet.stations
-        case .waterline: return lineSet.waterlines
-        case .buttock: return lineSet.buttocks
-        }
+        model.effectiveSections(kind: selectedKind)
     }
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             StepHeader(step: .plans, model: model)
+            curvesCard
+            PlanToolsBar(model: model, visibleKinds: $visibleKinds)
+            if model.mesh != nil {
+                MeshInspectorView(
+                    model: model,
+                    height: 560,
+                    overlays: curveOverlays(model: model, visibleKinds: visibleKinds)
+                )
+            }
+            // Sélecteur de famille placé AU-DESSUS DE LA VUE DU PLAN (les
+            // courbes 2D), et non plus au-dessus de la vue 3D : c'est lui qui
+            // pilote le canvas ci-dessous.
             HStack {
                 Picker("Famille", selection: $selectedKind) {
                     ForEach(HullSection.Kind.allCases) { kind in
@@ -384,6 +574,8 @@ struct PlansStepView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 420)
+                Text("\(sections.count) courbes · unité : \(model.lengthUnitLabel)")
+                    .captionSecondary()
             }
             .cardBackground()
             if sections.isEmpty {
@@ -414,7 +606,7 @@ struct PlansStepView: View {
                                 )
                             }
                     )
-                    .frame(maxHeight: .infinity)
+                    .frame(height: 380)
                 HStack {
                     legend
                     Spacer()
@@ -433,7 +625,58 @@ struct PlansStepView: View {
             StatusFooterView(model: model)
         }
         .padding(24)
+        }
         .tint(.indigo)
+    }
+
+    private var curvesCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Courbes navales").font(.headline)
+            Text(
+                "Réglez le nombre de courbes, ou imposez leurs emplacements : nombres "
+                    + "séparés par des espaces ou des points-virgules, virgule décimale. "
+                    + "Les positions sont lues dans l'unité affichée (\(model.lengthUnitLabel))."
+            )
+            .captionSecondary()
+
+            HStack(spacing: 16) {
+                Stepper("Sections : \(model.stationCount)", value: $model.stationCount, in: 0...80)
+                    .frame(maxWidth: 200)
+                Stepper("Lignes d'eau : \(model.waterlineCount)", value: $model.waterlineCount, in: 0...80)
+                    .frame(maxWidth: 220)
+                Stepper("Longitudinales : \(model.buttockCount)", value: $model.buttockCount, in: 0...80)
+                    .frame(maxWidth: 230)
+                Stepper("Diagonales : \(model.diagonalCount)", value: $model.diagonalCount, in: 0...80)
+                    .frame(maxWidth: 200)
+            }
+
+            HStack(spacing: 12) {
+                TextField("positions des sections (ex. 0,5 ; 2 ; 4,2)", text: $model.stationPositionsText)
+                    .textFieldStyle(.roundedBorder)
+                TextField("positions des lignes d'eau", text: $model.waterlinePositionsText)
+                    .textFieldStyle(.roundedBorder)
+                TextField("positions des longitudinales", text: $model.buttockPositionsText)
+                    .textFieldStyle(.roundedBorder)
+                TextField("positions des diagonales", text: $model.diagonalPositionsText)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: 12) {
+                Button("Extraire les courbes") { model.extractLines() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.mesh == nil || model.isProcessing)
+                if let lineSet = model.lineSet {
+                    Label(
+                        "\(lineSet.stations.count) sections · \(lineSet.waterlines.count) lignes d'eau "
+                            + "· \(lineSet.buttocks.count) longitudinales · \(lineSet.diagonals.count) diagonales",
+                        systemImage: "checkmark.circle"
+                    )
+                    .foregroundStyle(.green)
+                    .font(.caption)
+                }
+            }
+        }
+        .cardBackground()
     }
 
     private var legend: some View {
@@ -450,12 +693,40 @@ struct PlansStepView: View {
     }
 }
 
+/// Mode d'affichage des sections dans la vue d'ensemble du lissage : toutes,
+/// une plage (sections 1-2, 1-2-3…), ou une seule.
+enum CurveDisplayMode: String, CaseIterable, Identifiable {
+    case all, range, single
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "Toutes"
+        case .range: return "Plage"
+        case .single: return "Une seule"
+        }
+    }
+}
+
 struct FairingStepView: View {
     @Bindable var model: AppModel
     @State private var lambda: Double = 0.5
     @State private var passes: Double = 3
+    @State private var visibleKinds: Set<HullSection.Kind> = Set(HullSection.Kind.allCases)
+    @State private var curveFamily: HullSection.Kind = .station
+    @State private var curveIndex: Int = 0
+    @State private var curvePasses: Double = 2
+    @State private var displayMode: CurveDisplayMode = .all
+    @State private var singleIndex: Int = 0
+    @State private var rangeLower: Int = 0
+    @State private var rangeUpper: Int = 0
+    @State private var averageWindow: Int = 5
+    @State private var averageFamily: HullSection.Kind = .station
+    @State private var showAverageCurve: Bool = false
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             StepHeader(step: .fairing, model: model)
             Text(
@@ -484,29 +755,404 @@ struct FairingStepView: View {
                 .disabled((model.lineSet?.stations.isEmpty ?? true) || model.isProcessing)
             }
             .cardBackground()
-            if let faired = model.fairedStations, !faired.isEmpty {
-                PlanCanvasView(
-                    sections: faired,
-                    overlaySections: model.lineSet?.stations ?? []
+            averagingCard
+            curveByCurveCard
+            PlanToolsBar(model: model, visibleKinds: $visibleKinds)
+            if model.mesh != nil {
+                MeshInspectorView(
+                    model: model,
+                    height: 560,
+                    overlays: fairingOverlays
                 )
-                .frame(maxHeight: .infinity)
-                Text("Gris : sections d'origine · Bleu : après lissage")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            }
+            if let faired = model.fairedStations, !faired.isEmpty {
+                displayControls(total: faired.count)
+                let shown = displayedStations(faired)
+                PlanCanvasView(
+                    sections: shown,
+                    overlaySections: displayedStations(model.lineSet?.stations ?? [])
+                )
+                .frame(height: 260)
+                Text("Gris : sections d'origine · Bleu : après lissage — "
+                     + "\(shown.count) section(s) affichée(s) sur \(faired.count)")
+                    .captionSecondary()
             } else {
                 Spacer()
             }
             StatusFooterView(model: model)
         }
         .padding(24)
+        }
         .tint(.pink)
+    }
+
+    /// Courbes effectives (lissées et éditées) + référence grise d'origine.
+    /// Le filtre d'affichage (toutes / plage / une seule) s'applique aux
+    /// sections, dans la vue 3D comme dans la vue 2D.
+    private var fairingOverlays: [CurveOverlay] {
+        var overlays: [CurveOverlay] = []
+        for kind in HullSection.Kind.allCases where visibleKinds.contains(kind) {
+            let sections = model.effectiveSections(kind: kind)
+            guard !sections.isEmpty else { continue }
+            let shown = kind == .station ? displayedStations(sections) : sections
+            guard !shown.isEmpty else { continue }
+            overlays.append(CurveOverlay(
+                sections: shown, color: NSColor(PlanCanvasView.color(for: kind))
+            ))
+        }
+        if visibleKinds.contains(.station), let original = model.lineSet?.stations,
+           !original.isEmpty {
+            overlays.append(CurveOverlay(sections: displayedStations(original), color: .systemGray))
+        }
+        // Courbe MOYENNE de la famille choisie, superposée en orange.
+        if showAverageCurve, let mean = model.averagedCurve(of: averageFamily) {
+            overlays.append(CurveOverlay(sections: [mean], color: .systemOrange))
+        }
+        return overlays
+    }
+
+    // MARK: - Affichage : toutes / plage / une seule section
+
+    /// Sections affichées selon le mode choisi. Le filtrage se fait par index
+    /// pour que la référence grise (origines) corresponde aux sections lissées.
+    private func displayedStations(_ sections: [HullSection]) -> [HullSection] {
+        guard !sections.isEmpty else { return sections }
+        let maxIndex = sections.count - 1
+        switch displayMode {
+        case .all:
+            return sections
+        case .single:
+            let index = min(max(singleIndex, 0), maxIndex)
+            return [sections[index]]
+        case .range:
+            let lower = min(max(rangeLower, 0), maxIndex)
+            let upper = min(max(rangeUpper, lower), maxIndex)
+            return Array(sections[lower...upper])
+        }
+    }
+
+    /// Contrôle d'affichage au-dessus de la vue d'ensemble du lissage.
+    private func displayControls(total: Int) -> some View {
+        let maxIndex = max(total - 1, 0)
+        let single = min(max(singleIndex, 0), maxIndex)
+        let lower = min(max(rangeLower, 0), maxIndex)
+        let upper = min(max(rangeUpper, lower), maxIndex)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("Affichage des sections").captionSecondary()
+                Picker("Affichage", selection: $displayMode) {
+                    ForEach(CurveDisplayMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 280)
+                if displayMode == .single {
+                    Button("‹") { singleIndex = max(0, single - 1) }
+                        .disabled(single == 0)
+                    Text("section \(single + 1)/\(total)")
+                        .monospacedDigit()
+                        .frame(minWidth: 90)
+                    Button("›") { singleIndex = min(maxIndex, single + 1) }
+                        .disabled(single >= maxIndex)
+                }
+                Spacer()
+            }
+            if displayMode == .range {
+                HStack(spacing: 16) {
+                    Stepper("de la section \(lower + 1)", value: $rangeLower, in: 0...maxIndex)
+                        .frame(maxWidth: 230)
+                    Stepper("à la section \(upper + 1)", value: $rangeUpper, in: 0...maxIndex)
+                        .frame(maxWidth: 230)
+                    Text("\(upper - lower + 1) section(s) affichée(s)")
+                        .captionSecondary()
+                }
+            }
+        }
+        .cardBackground()
+    }
+
+    // MARK: - Courbe par courbe
+
+    private var familySections: [HullSection] { model.currentSections(kind: curveFamily) }
+    private var safeCurveIndex: Int { min(max(curveIndex, 0), max(familySections.count - 1, 0)) }
+    private var currentCurve: HullSection? {
+        familySections.indices.contains(safeCurveIndex) ? familySections[safeCurveIndex] : nil
+    }
+
+    /// Onglet spécial : une courbe à la fois, avec ses outils de modification.
+    // MARK: - Moyennage des courbes
+
+    /// Moyennage : moyenne glissante anti-bruit (réversible) et courbe moyenne
+    /// de la famille superposée à la vue 3D.
+    private var averagingCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Moyennage des courbes").font(.headline)
+            Text(
+                "La moyenne glissante adoucit le bruit de mesure sans déformer la forme, "
+                    + "contrairement à un lissage trop fort qui « dépasse »."
+            )
+            .foregroundStyle(.secondary)
+            .font(.callout)
+            Picker("Famille", selection: $averageFamily) {
+                ForEach(HullSection.Kind.allCases) { kind in
+                    Text(kind.title).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+            Stepper("Fenêtre : \(averageWindow) points", value: $averageWindow, in: 3...15)
+            HStack {
+                Button("Appliquer la moyenne glissante") {
+                    model.averageFamily(averageFamily, window: averageWindow)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.effectiveSections(kind: averageFamily).isEmpty)
+                Button("Réinitialiser la famille") {
+                    model.resetFamily(averageFamily)
+                }
+                .disabled(model.effectiveSections(kind: averageFamily).isEmpty)
+            }
+            Toggle("Afficher la courbe moyenne (orange)", isOn: $showAverageCurve)
+                .disabled(model.effectiveSections(kind: averageFamily).count < 2)
+        }
+        .cardBackground()
+    }
+
+    private var curveByCurveCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Courbe par courbe").font(.headline)
+            HStack(spacing: 8) {
+                Picker("Famille", selection: $curveFamily) {
+                    ForEach(HullSection.Kind.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 320)
+                Button("‹") { curveIndex = max(0, safeCurveIndex - 1) }
+                    .disabled(safeCurveIndex == 0)
+                Text("\(familySections.isEmpty ? 0 : safeCurveIndex + 1)/\(familySections.count)")
+                    .monospacedDigit()
+                    .frame(minWidth: 44)
+                Button("›") { curveIndex = min(familySections.count - 1, safeCurveIndex + 1) }
+                    .disabled(safeCurveIndex >= familySections.count - 1)
+                if let curve = currentCurve {
+                    Text(String(format: "position %.2f %@", curve.position, model.lengthUnitLabel))
+                        .captionSecondary()
+                }
+                Spacer()
+            }
+            .onChange(of: curveFamily) { curveIndex = 0 }
+
+            if let curve = currentCurve {
+                let excluded = model.isCurveExcluded(curve.id)
+                let modified = model.isCurveModified(curve.id)
+                let shown = excluded ? [] : model.effectiveSections([curve])
+                ZStack(alignment: .topTrailing) {
+                    PlanCanvasView(
+                        sections: shown,
+                        overlaySections: (modified || excluded) ? [curve] : [],
+                        overlayColor: .gray
+                    )
+                    .frame(height: 190)
+                    if excluded {
+                        Text("EXCLUE DES EXPORTS")
+                            .font(.caption.bold())
+                            .foregroundStyle(.red)
+                            .padding(6)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(0.3)))
+                HStack(spacing: 12) {
+                    Stepper("Lissage : \(Int(curvePasses)) passe(s)", value: $curvePasses, in: 1...10)
+                        .frame(maxWidth: 260)
+                    Button("Lisser cette courbe") {
+                        model.smoothCurve(id: curve.id, passes: Int(curvePasses))
+                    }
+                    .disabled(excluded)
+                    Toggle("Exclure de l'export", isOn: Binding(
+                        get: { model.isCurveExcluded(curve.id) },
+                        set: { model.setCurveExcluded(curve.id, excluded: $0) }
+                    ))
+                    .toggleStyle(.checkbox)
+                    Button("Réinitialiser") { model.resetCurve(curve.id) }
+                        .disabled(!modified && !excluded)
+                }
+                Text("Gris : courbe d'origine · couleur : courbe modifiée. "
+                     + "Les exports DXF, CSV et PDF tiennent compte de ces réglages.")
+                    .captionSecondary()
+            } else {
+                Text("Aucune courbe dans cette famille — lancez l'extraction (étape 3).")
+                    .captionSecondary()
+            }
+        }
+        .cardBackground()
     }
 }
 
 struct ExportStepView: View {
     @Bindable var model: AppModel
 
+    /// Lien avec la base de données BoatLibrary : enregistrer le projet comme
+    /// nouvelle fiche, ou le rattacher à une fiche existante.
+    private var databaseCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Base de données (fiches bateau)").font(.headline)
+            HStack(spacing: 10) {
+                TextField("Nom de la nouvelle fiche", text: $model.newBoatRecordName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 260)
+                Button("Enregistrer le projet dans la base") {
+                    model.saveProjectToDatabase(named: model.newBoatRecordName)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.newBoatRecordName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || (model.inputFolderURL == nil && model.mesh == nil))
+            }
+            if !model.boatRecords.isEmpty {
+                HStack(spacing: 10) {
+                    Picker("Fiche existante", selection: $model.selectedBoatRecordID) {
+                        Text("Choisir une fiche…").tag(UUID?.none)
+                        ForEach(model.boatRecords) { record in
+                            Text(record.name).tag(UUID?.some(record.id))
+                        }
+                    }
+                    .frame(maxWidth: 300)
+                    Button("Raccorder le projet à cette fiche") {
+                        if let id = model.selectedBoatRecordID {
+                            model.attachProjectToDatabase(boatID: id)
+                        }
+                    }
+                    .disabled(model.selectedBoatRecordID == nil
+                        || (model.inputFolderURL == nil && model.mesh == nil))
+                }
+            }
+            Text(model.databaseMessage
+                ?? "Enregistre le dossier projet (images, maillage, plans, cotes) dans les médias de la fiche.")
+                .captionSecondary()
+            Text(model.databaseLocationNote)
+                .captionSecondary()
+                .textSelection(.enabled)
+        }
+        .cardBackground()
+        .onAppear { model.loadBoatRecords() }
+    }
+
+    /// Planche composée avec les réglages de mise en page courants.
+    private var sheetDrawing: PlanSheetDrawing {
+        PlanSheetDrawing.build(
+            stations: model.effectiveSections(kind: .station),
+            waterlines: model.effectiveSections(kind: .waterline),
+            buttocks: model.effectiveSections(kind: .buttock),
+            diagonals: model.effectiveSections(kind: .diagonal),
+            layout: model.pageLayout,
+            scaleNote: model.pageLayout.scaleNote.isEmpty
+                ? model.defaultScaleNote : model.pageLayout.scaleNote,
+            dimensions: model.sheetDimensions
+        )
+    }
+
+    /// Outils de mise en page + aperçu fidèle au PDF exporté.
+    private var layoutCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Planche de plans (PDF)").font(.headline)
+            HStack(spacing: 14) {
+                Picker("Format", selection: $model.pageLayout.format) {
+                    ForEach(AppModel.PageLayout.Format.allCases) { format in
+                        Text(format.title).tag(format)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 110)
+                Toggle("Paysage", isOn: $model.pageLayout.landscape).toggleStyle(.checkbox)
+                Stepper("Marge : \(Int(model.pageLayout.marginMM)) mm",
+                        value: $model.pageLayout.marginMM, in: 5...30, step: 5)
+                    .frame(maxWidth: 230)
+                Toggle("Cartouche", isOn: $model.pageLayout.showCartouche).toggleStyle(.checkbox)
+                Toggle("Cotes", isOn: $model.pageLayout.showLabels).toggleStyle(.checkbox)
+            }
+            HStack(spacing: 12) {
+                TextField("Titre du cartouche", text: $model.pageLayout.title)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 280)
+                TextField("Note d'échelle (vide = automatique)", text: $model.pageLayout.scaleNote)
+                    .textFieldStyle(.roundedBorder)
+            }
+            // Outils de composition : vues et éléments activables pour finir
+            // la planche avant export.
+            HStack(spacing: 14) {
+                Text("Vues et éléments").captionSecondary()
+                Toggle("Profil", isOn: $model.pageLayout.showProfile).toggleStyle(.checkbox)
+                Toggle("Demi-largeur", isOn: $model.pageLayout.showHalfBreadth).toggleStyle(.checkbox)
+                Toggle("Couples", isOn: $model.pageLayout.showBodyPlan).toggleStyle(.checkbox)
+                Toggle("Grille", isOn: $model.pageLayout.showGrid).toggleStyle(.checkbox)
+                Toggle("Diagonales", isOn: $model.pageLayout.showDiagonals).toggleStyle(.checkbox)
+                Toggle("Demi-coque", isOn: $model.pageLayout.showHalfHull).toggleStyle(.checkbox)
+            }
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(format: "Profil : %.0f %% de la hauteur", model.pageLayout.profileShare * 100))
+                        .captionSecondary()
+                    Slider(value: $model.pageLayout.profileShare, in: 0.2...0.7)
+                        .frame(maxWidth: 260)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(format: "Colonne droite : %.0f %% de la largeur", model.pageLayout.rightColumnShare * 100))
+                        .captionSecondary()
+                    Slider(value: $model.pageLayout.rightColumnShare, in: 0.22...0.45)
+                        .frame(maxWidth: 260)
+                }
+            }
+            HStack(spacing: 12) {
+                TextField("Note libre du cartouche (constructeur, date…)", text: $model.pageLayout.cartoucheNotes)
+                    .textFieldStyle(.roundedBorder)
+            }
+            HStack(spacing: 12) {
+                Toggle("Cotes manuelles", isOn: $model.pageLayout.manualDimensions)
+                    .toggleStyle(.checkbox)
+                    .help("Utile quand le maillage contient des éléments parasites qui faussent les cotes automatiques.")
+                if model.pageLayout.manualDimensions {
+                    TextField("Longueur", text: $model.pageLayout.lengthText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                    TextField("Largeur", text: $model.pageLayout.widthText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                    TextField("Hauteur", text: $model.pageLayout.heightText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                    Text("vide = cote automatique").captionSecondary()
+                }
+            }
+            if model.canExport {
+                PlanSheetPreview(drawing: sheetDrawing)
+                    .frame(height: 320)
+                HStack(spacing: 12) {
+                    Button("Exporter la planche (PDF)…") {
+                        if let url = SavePanelHelper.run(nameExtension: "pdf") {
+                            try? model.exportPlanSheetPDF(to: url)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Text("PDF vectoriel : profil, demi-largeur et plan de couples à échelle unique, "
+                         + "cartouche. L'aperçu est fidèle à l'export.")
+                        .captionSecondary()
+                }
+            } else {
+                Text("Extrayez d'abord les courbes navales (étape 3) pour composer la planche.")
+                    .captionSecondary()
+            }
+        }
+        .cardBackground()
+    }
+
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 16) {
             StepHeader(step: .exportStep, model: model)
             Text(
@@ -514,6 +1160,9 @@ struct ExportStepView: View {
                     + "Rhino importe aussi directement le maillage OBJ (Fichier > Importer)."
             )
             .foregroundStyle(.secondary)
+            if model.mesh != nil {
+                MeshInspectorView(model: model, height: 480)
+            }
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Button("Exporter en DXF…") {
@@ -546,16 +1195,16 @@ struct ExportStepView: View {
                     .controlSize(.large)
                     .disabled(model.inputFolderURL == nil && model.mesh == nil)
                     Text("Images, modèle USDZ, maillage OBJ, plans DXF, cotes CSV et métadonnées dans un dossier.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .captionSecondary()
                 }
             }
             .cardBackground()
+            layoutCard
+            databaseCard
             if let last = model.lastExportURL {
                 HStack {
                     Label("Dernier export : \(last.lastPathComponent)", systemImage: "tray.full")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .captionSecondary()
                     Button("Ouvrir dans le Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([last])
                     }
@@ -567,7 +1216,61 @@ struct ExportStepView: View {
             StatusFooterView(model: model)
         }
         .padding(24)
+        }
         .tint(.mint)
+    }
+}
+
+/// Barre d'outils des plans : familles affichées dans la vue 3D et exports.
+struct PlanToolsBar: View {
+    @Bindable var model: AppModel
+    @Binding var visibleKinds: Set<HullSection.Kind>
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("Courbes 3D")
+                .captionSecondary()
+            ForEach(HullSection.Kind.allCases) { kind in
+                Button {
+                    if visibleKinds.contains(kind) {
+                        visibleKinds.remove(kind)
+                    } else {
+                        visibleKinds.insert(kind)
+                    }
+                } label: {
+                    Label(kind.title, systemImage: visibleKinds.contains(kind) ? "eye.fill" : "eye.slash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(PlanCanvasView.color(for: kind))
+            }
+            Spacer(minLength: 0)
+            Button("Exporter DXF…") {
+                if let url = SavePanelHelper.run(nameExtension: "dxf") {
+                    try? model.exportDXF(to: url)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!model.canExport)
+            Button("Exporter CSV…") {
+                if let url = SavePanelHelper.run(nameExtension: "csv") {
+                    try? model.exportCSV(to: url)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!model.canExport)
+        }
+    }
+}
+
+/// Overlays 3D correspondant aux familles visibles, éditions courbes incluses.
+@MainActor
+func curveOverlays(model: AppModel, visibleKinds: Set<HullSection.Kind>) -> [CurveOverlay] {
+    HullSection.Kind.allCases.compactMap { kind in
+        guard visibleKinds.contains(kind) else { return nil }
+        let sections = model.effectiveSections(kind: kind)
+        guard !sections.isEmpty else { return nil }
+        return CurveOverlay(sections: sections, color: NSColor(PlanCanvasView.color(for: kind)))
     }
 }
 
@@ -575,7 +1278,7 @@ enum SavePanelHelper {
     static func run(nameExtension: String) -> URL? {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: nameExtension) ?? .data]
-        panel.nameFieldStringValue = "phototoplan"
+        panel.nameFieldStringValue = "photo2plan"
         return panel.runModal() == .OK ? panel.url : nil
     }
 }

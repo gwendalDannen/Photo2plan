@@ -1,8 +1,15 @@
 import SwiftUI
+import BoatLibraryUI
 
 struct ContentView: View {
     @State private var model = AppModel()
-    @State private var selection: AppModel.Step?
+    @State private var libraryStore = BoatLibraryStore()
+    @State private var selection: Workspace?
+
+    private enum Workspace: Hashable {
+        case library
+        case step(AppModel.Step)
+    }
 
     private var doneCount: Int {
         AppModel.Step.allCases.filter { model.isStepDone($0) }.count
@@ -20,10 +27,14 @@ struct ContentView: View {
 
     private var sidebar: some View {
         List(selection: $selection) {
+            Section("Bibliothèque") {
+                LibrarySidebarRowView(count: libraryStore.boats.count)
+                    .tag(Workspace.library)
+            }
             Section("Pipeline") {
                 ForEach(AppModel.Step.allCases) { step in
                     SidebarRowView(step: step, model: model)
-                        .tag(step)
+                        .tag(Workspace.step(step))
                 }
             }
         }
@@ -46,13 +57,23 @@ struct ContentView: View {
             .padding(12)
             .background(.bar)
         }
-        .navigationTitle("Phototoplan")
-        .navigationSubtitle("Plans navales par photogrammétrie")
+        .navigationTitle("Photo2plan")
+        .navigationSubtitle("Plans navals et base de bateaux")
     }
 
     @ViewBuilder
     private var detail: some View {
-        switch selection ?? .capture {
+        switch selection ?? .step(.capture) {
+        case .library:
+            BoatLibraryView(store: libraryStore)
+        case .step(let step):
+            stepDetail(step)
+        }
+    }
+
+    @ViewBuilder
+    private func stepDetail(_ step: AppModel.Step) -> some View {
+        switch step {
         case .capture: CaptureStepView(model: model)
         case .photogrammetry: PhotogrammetryStepView(model: model)
         case .mesh: MeshStepView(model: model)
@@ -60,6 +81,34 @@ struct ContentView: View {
         case .fairing: FairingStepView(model: model)
         case .exportStep: ExportStepView(model: model)
         }
+    }
+}
+
+struct LibrarySidebarRowView: View {
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.teal.opacity(0.16))
+                Image(systemName: "books.vertical")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.teal)
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Le Port")
+                    .font(.callout)
+                    .fontWeight(.medium)
+                Text("\(count) fiche(s) · médias et recherche")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 3)
     }
 }
 

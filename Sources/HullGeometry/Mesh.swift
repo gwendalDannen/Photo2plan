@@ -3,10 +3,43 @@ import Foundation
 public struct TriangleMesh: Sendable {
     public var positions: [SIMD3<Float>]
     public var triangles: [SIMD3<UInt32>]
+    /// Coordonnées de texture, alignées sur `positions` (nil si le modèle n'en a pas).
+    /// Elles survivent au changement de repère et au nettoyage par composantes.
+    public var uvs: [SIMD2<Float>]?
 
-    public init(positions: [SIMD3<Float>] = [], triangles: [SIMD3<UInt32>] = []) {
+    public init(
+        positions: [SIMD3<Float>] = [],
+        triangles: [SIMD3<UInt32>] = [],
+        uvs: [SIMD2<Float>]? = nil
+    ) {
         self.positions = positions
         self.triangles = triangles
+        self.uvs = uvs
+    }
+
+    /// Coordonnées de texture prêtes pour SceneKit.
+    ///
+    /// Les USDZ d'Object Capture suivent la convention USD (`v = 0` en bas de
+    /// l'image), alors que SceneKit échantillonne `v = 0` en haut : sans cette
+    /// inversion, la texture apparaît hachée et mélangée.
+    public var sceneKitUVs: [SIMD2<Float>]? {
+        uvs?.map { SIMD2($0.x, 1 - $0.y) }
+    }
+
+    /// Garantit que `uvs` a exactement une entrée par sommet ; complète à zéro
+    /// quand un traitement (bouchage de trous) a ajouté des sommets.
+    public func withAlignedUVs() -> TriangleMesh {
+        guard let uvs else { return self }
+        if uvs.count == positions.count { return self }
+        var fixed = uvs
+        if fixed.count > positions.count {
+            fixed = Array(fixed.prefix(positions.count))
+        } else {
+            fixed.append(contentsOf: Array(repeating: SIMD2<Float>(0, 0), count: positions.count - fixed.count))
+        }
+        var copy = self
+        copy.uvs = fixed
+        return copy
     }
 
     public var vertexCount: Int { positions.count }
@@ -58,10 +91,18 @@ public struct TriangleMesh: Sendable {
     }
 
     public func writeOBJ(to url: URL) throws {
+        try writeOBJ(to: url, metersPerUnit: 1)
+    }
+
+    /// `metersPerUnit` écrit le maillage à l'échelle réelle : un modèle calibré
+    /// s'ouvre aux bonnes dimensions dans Rhino ou Blender.
+    public func writeOBJ(to url: URL, metersPerUnit: Double) throws {
         var lines: [String] = []
         lines.reserveCapacity(positions.count + triangles.count)
+        let factor = Float(metersPerUnit)
         for point in positions {
-            lines.append(String(format: "v %.6f %.6f %.6f", point.x, point.y, point.z))
+            let scaled = point * factor
+            lines.append(String(format: "v %.6f %.6f %.6f", scaled.x, scaled.y, scaled.z))
         }
         for triangle in triangles {
             lines.append("f \(triangle.x + 1) \(triangle.y + 1) \(triangle.z + 1)")

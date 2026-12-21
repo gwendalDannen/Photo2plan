@@ -11,10 +11,19 @@ public struct ObjectCaptureConfiguration: Sendable {
 
     public var quality: Quality
     public var outputFilename: String
+    /// Nombre maximal d'images réellement soumises à Object Capture.
+    /// Les images sont réparties uniformément sur le dossier pour garder
+    /// toutes les vues du bateau. `nil` transmet tout le dossier.
+    public var maximumImageCount: Int?
 
-    public init(quality: Quality = .full, outputFilename: String = "hull-model.usdz") {
+    public init(
+        quality: Quality = .full,
+        outputFilename: String = "hull-model.usdz",
+        maximumImageCount: Int? = nil
+    ) {
         self.quality = quality
         self.outputFilename = outputFilename
+        self.maximumImageCount = maximumImageCount
     }
 }
 
@@ -69,10 +78,13 @@ public actor ObjectCaptureService {
                     }
 
                     let imageExtensions = ["jpg", "jpeg", "png", "heic", "heif", "tiff"]
-                    let imageCount = (try? FileManager.default.contentsOfDirectory(
+                    let imageURLs = ((try? FileManager.default.contentsOfDirectory(
                         at: input,
                         includingPropertiesForKeys: nil
-                    ))?.filter { imageExtensions.contains($0.pathExtension.lowercased()) }.count ?? 0
+                    )) ?? [])
+                        .filter { imageExtensions.contains($0.pathExtension.lowercased()) }
+                        .sorted { $0.lastPathComponent < $1.lastPathComponent }
+                    let imageCount = imageURLs.count
                     guard imageCount > 0 else {
                         continuation.yield(
                             ObjectCaptureEvent(
@@ -86,6 +98,32 @@ public actor ObjectCaptureService {
                         return
                     }
 
+                    // Object Capture sature vite la mémoire : on ne transmet que
+                    // la quantité demandée, répartie sur tout le dossier.
+                    var sessionInput = input
+                    var usedImageCount = imageCount
+                    if let limit = configuration.maximumImageCount,
+                       limit > 0,
+                       imageCount > limit {
+                        let staged = outputDirectory.appendingPathComponent(
+                            "images-utilisees", isDirectory: true
+                        )
+                        try? FileManager.default.removeItem(at: staged)
+                        try FileManager.default.createDirectory(
+                            at: staged, withIntermediateDirectories: true
+                        )
+                        for url in Self.evenlySpaced(imageURLs, limit: limit) {
+                            let destination = staged.appendingPathComponent(url.lastPathComponent)
+                            do {
+                                try FileManager.default.linkItem(at: url, to: destination)
+                            } catch {
+                                try? FileManager.default.copyItem(at: url, to: destination)
+                            }
+                        }
+                        sessionInput = staged
+                        usedImageCount = limit
+                    }
+
                     let sessionConfiguration = PhotogrammetrySession.Configuration()
                     let detail: PhotogrammetrySession.Request.Detail
                     switch configuration.quality {
@@ -95,7 +133,7 @@ public actor ObjectCaptureService {
                     case .full: detail = .full
                     }
 
-                    let session = try PhotogrammetrySession(input: input, configuration: sessionConfiguration)
+                    let session = try PhotogrammetrySession(input: sessionInput, configuration: sessionConfiguration)
                     let destination = outputDirectory.appendingPathComponent(configuration.outputFilename)
                     try? FileManager.default.removeItem(at: destination)
                     try session.process(requests: [
@@ -115,13 +153,31 @@ public actor ObjectCaptureService {
                                 ObjectCaptureEvent(kind: .progress(Double(fraction)))
                             )
                         case .requestError(_, let error):
+                            let qualityLabel: String
+                            switch configuration.quality {
+                            case .preview: qualityLabel = "Brouillon"
+                            case .reduced: qualityLabel = "Réduite"
+                            case .medium: qualityLabel = "Standard"
+                            case .full: qualityLabel = "Complète"
+                            }
+                            let ramGo = Double(ProcessInfo.processInfo.physicalMemory)
+                                / 1_073_741_824
+                            var hint: String
+                            if usedImageCount < 20 {
+                                hint = "\(usedImageCount) image(s) seulement : Object Capture en "
+                                    + "demande au moins une vingtaine couvrant tout le bateau."
+                            } else if configuration.quality == .full
+                                        || configuration.quality == .medium {
+                                hint = "\(usedImageCount) images en qualité \(qualityLabel) sur un Mac "
+                                    + String(format: "de %.0f Go", ramGo)
+                                    + " : réduisez le nombre d'images (120–150) ou passez en Brouillon."
+                            } else {
+                                hint = "\(usedImageCount) images en qualité \(qualityLabel) : essayez "
+                                    + "de réduire le nombre d'images ou d'ajouter des vues manquantes."
+                            }
                             continuation.yield(
                                 ObjectCaptureEvent(
-                                    kind: .failed(
-                                        "Session : \(error). Cette erreur survient souvent "
-                                            + "par manque de mémoire (essayez une qualité Brouillon ou Réduite) "
-                                            + "ou avec trop peu d'images exploitables (\(imageCount) images fournies)."
-                                    )
+                                    kind: .failed("Session : \(error). \(hint)")
                                 )
                             )
                         case .processingComplete:
@@ -140,5 +196,21 @@ public actor ObjectCaptureService {
                 task.cancel()
             }
         }
+    }
+
+    /// Sélectionne `limit` images réparties uniformément dans `urls`, pour garder
+    /// des vues du bateau sur toute la séquence au lieu des seules premières images.
+    static func evenlySpaced(_ urls: [URL], limit: Int) -> [URL] {
+        guard limit > 1, urls.count > limit else {
+            return Array(urls.prefix(max(limit, 0)))
+        }
+        let step = Double(urls.count - 1) / Double(limit - 1)
+        var selection: [URL] = []
+        selection.reserveCapacity(limit)
+        for index in 0..<limit {
+            let position = Int((Double(index) * step).rounded())
+            selection.append(urls[min(position, urls.count - 1)])
+        }
+        return selection
     }
 }
