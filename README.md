@@ -7,7 +7,7 @@
 <p align="center">
   <strong>De la vidéo d'un bateau à son plan de formes.</strong><br/>
   Photogrammétrie, tracé naval et plan de formes sur macOS —<br/>
-  accompagnés du <strong>Port</strong>, le carnet de bord et la médiathèque des bateaux.
+  et <strong>Le Port</strong>, le carnet de bord et la médiathèque des bateaux.
 </p>
 
 <p align="center">
@@ -58,7 +58,7 @@ partageable hors ligne.
   classés en dossiers, avec recherche plein texte (insensible à la casse et aux accents).
 - **Partage hors ligne** : export d'une fiche en **ZIP** ou dossier `.phototoplan` avec une page
   `index.html` autonome, et ré-import sans écraser l'existant.
-- **100 % local** : aucune compte, aucun service réseau ; emplacement de la base au choix.
+- **100 % local** : aucun compte, aucun service réseau ; emplacement de la base au choix.
 
 ## 🔁 Pipeline
 
@@ -117,7 +117,7 @@ scripts/build-le-port.sh    # Le Port.app
 
 Les contributions sont bienvenues. Le code est organisé en modules Swift Package indépendants
 (`HullGeometry`, `Fairing`, `MeshKit`…), chacun couvert par des tests — `swift test` doit rester
-vert avant toutepull request.
+vert avant toute pull request.
 
 ## 📄 Licence
 
