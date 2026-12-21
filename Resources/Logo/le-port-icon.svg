@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Le Port — icône</title>
+  <desc id="desc">Le Port, base de données autonome : une demi-coque technique avec axe à gauche et un cylindre de base de données superposé, dans le thème turquoise de Photo2plan.</desc>
+  <defs>
+    <linearGradient id="database-background" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B3945"/>
+      <stop offset="55%" stop-color="#0E6E6B"/>
+      <stop offset="100%" stop-color="#128C7B"/>
+    </linearGradient>
+    <radialGradient id="database-glow" cx="82%" cy="12%" r="88%">
+      <stop offset="0%" stop-color="#55C9B4" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#55C9B4" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="database-hull-clip">
+      <path d="M704 340 C594 322 444 312 336 300 L336 760 C336 700 464 660 574 580 C664 520 714 440 704 340 Z"/>
+    </clipPath>
+    <clipPath id="database-hatch-clip">
+      <rect x="304" y="540" width="250" height="260"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1024" height="1024" rx="228" fill="url(#database-background)"/>
+  <rect width="1024" height="1024" rx="228" fill="url(#database-glow)"/>
+  <g fill="none" stroke="#FFFFFF" stroke-opacity="0.045" stroke-width="2">
+    <path d="M256 32V992M512 32V992M768 32V992M32 256H992M32 512H992M32 768H992"/>
+  </g>
+
+  <g fill="none" stroke="#8CE8D5" stroke-width="28" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M300 176H236Q176 176 176 236V300"/>
+    <path d="M724 176H788Q848 176 848 236V300"/>
+    <path d="M176 724V788Q176 848 236 848H300"/>
+    <path d="M848 724V788Q848 848 788 848H724"/>
+  </g>
+
+  <path d="M336 260V800" fill="none" stroke="#8CE8D5" stroke-width="20" stroke-linecap="round"/>
+  <path d="M230 510H794" fill="none" stroke="#8CE8D5" stroke-width="20" stroke-linecap="round"/>
+  <path d="M704 340 C594 322 444 312 336 300 L336 760 C336 700 464 660 574 580 C664 520 714 440 704 340 Z" fill="#F7FCFA"/>
+
+  <g clip-path="url(#database-hull-clip)">
+    <g clip-path="url(#database-hatch-clip)" fill="none" stroke="#0A4B53" stroke-width="14" stroke-linecap="round" opacity="0.65">
+      <path d="M564 800L344 580M524 800L304 580M484 800L264 580M444 800L224 580M404 800L184 580M364 800L144 580"/>
+    </g>
+    <path d="M230 510H794" fill="none" stroke="#0A4B53" stroke-width="20" stroke-linecap="round"/>
+  </g>
+  <path d="M336 300V760" fill="none" stroke="#0A4B53" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="336" cy="760" r="17" fill="#0A4B53"/>
+
+  <!-- Cylindre légèrement agrandi, superposé à la demi-coque. -->
+  <ellipse cx="680" cy="758" rx="145" ry="24" fill="#062F38" opacity="0.25"/>
+  <path d="M550 535V705 C550 730 609 750 680 750 C752 750 810 730 810 705 V535 Z" fill="#0A4B53"/>
+  <path d="M550 535V705 C550 730 609 750 680 750 C752 750 810 730 810 705 V535" fill="none" stroke="#8CE8D5" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <ellipse cx="680" cy="535" rx="130" ry="45" fill="#0E6E6B" stroke="#8CE8D5" stroke-width="14"/>
+  <ellipse cx="680" cy="535" rx="86" ry="24" fill="none" stroke="#8CE8D5" stroke-width="8" opacity="0.55"/>
+  <path d="M550 600 C550 625 609 645 680 645 C752 645 810 625 810 600" fill="none" stroke="#8CE8D5" stroke-width="12" stroke-linecap="round" opacity="0.8"/>
+  <path d="M550 660 C550 685 609 705 680 705 C752 705 810 685 810 660" fill="none" stroke="#8CE8D5" stroke-width="12" stroke-linecap="round" opacity="0.8"/>
+
+  <rect x="2" y="2" width="1020" height="1020" rx="226" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="4"/>
+</svg>
